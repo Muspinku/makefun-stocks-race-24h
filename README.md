@@ -19,8 +19,8 @@ So the bot takes the exposure and spends its trading budget on getting invested 
 
 - **25 paced buys of $40, one every 10 bars**, each into the currently lowest-weight symbol (ties go to universe order), until the $1,000 is fully invested by ~bar 250. Spreading entries over the first ~4 hours means no single open can dominate the result, and the lowest-weight rule keeps the four positions near equal weight as prices move.
 - **Small slices keep impact near zero**: a $40 fill moves its own price ~0.5 bps at the dev window's depth, versus ~6 bps for a $500 fill.
-- **No exits, no stops**: positions are held to the end of the window (the harness flattens them at the last close). A stop or take-profit only adds round trips at 42 bps each on a market with no timing edge.
-- **Guardrails**: every order caps slippage at 200 bps from the latest close (max 1-minute move seen in the dev window: 78 bps); a buy is never larger than $40, far under the 50%-of-equity cap; if a fill is ever rejected, the leftover cash is swept in on later pace bars (even below $40, down to the $1 minimum notional) so the bot still ends fully invested.
+- **Downside protection**: the bot tracks peak equity. A drawdown over 5% from the peak halts new buys until the portfolio recovers to within 3% of the peak; a drawdown over 12% flattens every position to cash and stops trading for the rest of the window, well below the 25% max-drawdown guardrail. On the dev window the deepest drawdown is 1.44%, so this never triggers there — it is insurance for a falling race day, not a timing bet.
+- **Guardrails**: every order caps slippage at 100 bps from the latest close (max 1-minute move seen in the dev window: 78 bps); a buy is never larger than $40, far under the 50%-of-equity cap; if a fill is ever rejected, the leftover cash is swept in on later pace bars (even below $40, down to the $1 minimum notional) — and the buy window now runs to bar 1430 of 1,440, so a late rejected fill can still be swept in instead of sitting idle for hours.
 
 ## Backtest (frozen 24-hour dev window, 1,440 bars)
 

@@ -15,9 +15,19 @@ Strategy: equal-weight accumulator.
     dominate, and clears the 20-trade guardrail with margin.
   * Orders fill at the next bar's open; each $40 slice pays only ~15 bps
     of fee + slippage plus a few bps of impact, and small slices keep
-    impact near zero. max_slippage_bps 200 (2%) is far above any
+    impact near zero. max_slippage_bps 100 (1%) is above any
     1-minute move seen in the dev window (max 78 bps), so fills are
-    effectively never refused for slippage.
+    effectively never refused for slippage, while a wild race-day bar
+    cannot fill far away from the last close.
+  * Downside protection (audit fix, 2 Dec 2026): the bot tracks peak
+    equity. A drawdown over 5% from the peak halts new buys until the
+    portfolio recovers to within 3% of the peak; a drawdown over 12%
+    flattens every position to cash and stops trading for the rest of
+    the window, well below the 25% max-drawdown guardrail. On the dev
+    window the deepest drawdown is 1.44%, so this never triggers there.
+  * The buy window runs to near the end of the race (audit fix):
+    LAST_BUY_SEQ 1430 of 1,440 bars, so cash stranded by a rejected
+    fill can still be swept in late instead of sitting idle.
 
 All arithmetic is integer, all decisions come from the bars themselves:
 no wall clock, no environment, no randomness, so two runs produce
@@ -35,16 +45,51 @@ import makefun_bars  # noqa: E402
 SLICE_QUOTE_UNITS = 40_000_000
 # Buy on batches whose seq is a multiple of this.
 PACE_BARS = 10
-# Stop accumulating after this batch (well before the last batch, whose
-# orders would be rejected after_end anyway).
-LAST_BUY_SEQ = 1300
-# A buy may fill up to 200 bps away from the latest close.
-MAX_SLIPPAGE_BPS = 200
+# Stop accumulating after this batch. The window is 1,440 bars (seq
+# 0..1439); orders decided on the last batch are rejected after_end, so
+# 1430 leaves a 9-bar margin while letting a late remainder sweep still
+# invest stranded cash instead of leaving it idle for hours.
+LAST_BUY_SEQ = 1430
+# A buy may fill up to 100 bps away from the latest close (audit fix:
+# was 200 bps; the largest 1-minute move on the dev window is 78 bps).
+MAX_SLIPPAGE_BPS = 100
+# Downside protection (audit fix): halt buys past a 5% drawdown from
+# peak equity, resume under 3%; flatten everything past a 12% drawdown.
+HALT_DD_BPS = 500
+RESUME_DD_BPS = 300
+FLATTEN_DD_BPS = 1200
+
+# Peak equity seen so far, and the downside-protection latches. All of
+# this is derived from the bars alone, so two runs stay byte-identical.
+_peak_equity = 0
+_halted = False
+_flattened = False
 
 
 def on_batch(state, batch):
     """Decide the orders for this batch; [] for none."""
+    global _peak_equity, _halted, _flattened
     if state.warming_up:
+        return []
+    # Downside protection: track the equity peak, halt buys on a deep
+    # drawdown, flatten everything on a severe one.
+    if state.equity > _peak_equity:
+        _peak_equity = state.equity
+    dd_bps = ((_peak_equity - state.equity) * 10_000 // _peak_equity
+              if _peak_equity else 0)
+    if dd_bps >= FLATTEN_DD_BPS or _flattened:
+        held = [(s, h) for s, h in state.positions.items() if h.qty > 0]
+        if not held:
+            _flattened = True
+            return []
+        _flattened = True
+        return [{"side": "sell", "symbol": s, "qty": h.qty,
+                 "max_slippage_bps": MAX_SLIPPAGE_BPS} for s, h in held]
+    if dd_bps >= HALT_DD_BPS:
+        _halted = True
+    elif dd_bps <= RESUME_DD_BPS:
+        _halted = False
+    if _halted:
         return []
     if state.seq > LAST_BUY_SEQ:
         return []
